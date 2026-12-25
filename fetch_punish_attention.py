@@ -7,6 +7,11 @@ from datetime import datetime, timedelta
 DATA_FILE = "data.json"
 INDUSTRY_CACHE_FILE = "industry_map.json"
 
+# [新增] 明確排除的台股休市日 (YYYY-MM-DD)，可依證交所行事曆擴充
+NON_TRADING_DATES = {
+    "2026-12-25",
+}
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Accept": "application/json, text/plain, */*",
@@ -48,6 +53,30 @@ def load_json_or_default(path: str, default):
 def save_json(path: str, payload):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+# [新增] 移除 data.json 中圖 3、圖 4（熱力圖）裡的非交易日並重算統計
+def remove_non_trading_dates_from_heatmap(data: dict, exclude_mmdd: set) -> bool:
+    heatmap_dates = data.get("heatmapDates", [])
+    remove_indices = [i for i, d in enumerate(heatmap_dates) if d in exclude_mmdd]
+    if not remove_indices:
+        return False
+
+    data["heatmapDates"] = [d for i, d in enumerate(heatmap_dates) if i not in remove_indices]
+
+    for grp_key in ("sectorUp", "sectorDown"):
+        new_matrix = []
+        for grp in data.get(grp_key, []):
+            new_counts = [c for i, c in enumerate(grp.get("counts", [])) if i not in remove_indices]
+            new_total = sum(new_counts)
+            if new_total > 0:
+                grp["counts"] = new_counts
+                grp["total"] = new_total
+                new_matrix.append(grp)
+        new_matrix.sort(key=lambda x: x["total"], reverse=True)
+        data[grp_key] = new_matrix
+
+    return True
 
 
 def refresh_industry_map() -> dict:
@@ -124,11 +153,6 @@ def fetch_twse_attention(ymd: str) -> list:
 
 def fetch_tpex_attention(roc_ymd: str) -> list:
     items = []
-    endpoints = [
-        "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
-        f"https://www.tpex.org.tw/web/stock/aftertrading/ attentions/attn_result.php?l=zh-tw&d={roc_ymd}",
-    ]
-    # 優先嘗試 TPEx 公布注意有價證券資訊端點
     try:
         res = fetch_json("https://www.tpex.org.tw/openapi/v1/mops_t187ap03_O")
         _ = res  # 確認連線正常
@@ -136,7 +160,9 @@ def fetch_tpex_attention(roc_ymd: str) -> list:
         pass
 
     try:
-        res = fetch_json(f"https://www.tpex.org.tw/web/stock/aftertrading/notice/notice_result.php?l=zh-tw&d={roc_ymd}&o=json")
+        res = fetch_json(
+            f"https://www.tpex.org.tw/web/stock/aftertrading/notice/notice_result.php?l=zh-tw&d={roc_ymd}&o=json"
+        )
         for r in res.get("aaData", []):
             text = " ".join(str(x) for x in r)
             code = str(r[1]).strip() if len(r) > 1 else extract_code(text)
@@ -152,7 +178,9 @@ def fetch_punish_items(ymd: str, roc_ymd: str) -> list:
 
     # TWSE 處置有價證券公告
     try:
-        res = fetch_json(f"https://www.twse.com.tw/rwd/zh/announcement/punish?startDate={ymd}&endDate={ymd}&response=json")
+        res = fetch_json(
+            f"https://www.twse.com.tw/rwd/zh/announcement/punish?startDate={ymd}&endDate={ymd}&response=json"
+        )
         if res.get("stat") == "OK":
             for r in res.get("data", []):
                 text = " ".join(str(x) for x in r)
@@ -163,7 +191,9 @@ def fetch_punish_items(ymd: str, roc_ymd: str) -> list:
 
     # TPEx 處置有價證券公告
     try:
-        res = fetch_json(f"https://www.tpex.org.tw/web/stock/aftertrading/punish/punish_result.php?l=zh-tw&d={roc_ymd}&o=json")
+        res = fetch_json(
+            f"https://www.tpex.org.tw/web/stock/aftertrading/punish/punish_result.php?l=zh-tw&d={roc_ymd}&o=json"
+        )
         for r in res.get("aaData", []):
             text = " ".join(str(x) for x in r)
             code = str(r[2]).strip() if len(r) > 2 else extract_code(text)
@@ -197,13 +227,26 @@ def main():
         return
 
     data = load_json_or_default(DATA_FILE, {})
-    industry_map = refresh_industry_map()
+
+    # [新增] 清理已存在於 data.json 圖 3、圖 4 的非交易日（如 12/25）
+    exclude_mmdd = {d[5:].replace("-", "/") for d in NON_TRADING_DATES}
+    cleaned = remove_non_trading_dates_from_heatmap(data, exclude_mmdd)
+    if cleaned:
+        save_json(DATA_FILE, data)
+        print(f"已從 data.json 圖 3/4 移除非交易日：{sorted(exclude_mmdd)}")
 
     now_tw = datetime.utcnow() + timedelta(hours=8)
     ymd = now_tw.strftime("%Y%m%d")
     roc_ymd = f"{now_tw.year - 1911}/{now_tw.month:02d}/{now_tw.day:02d}"
     mmdd = now_tw.strftime("%m/%d")
     iso_date = now_tw.strftime("%Y-%m-%d")
+
+    # [新增] 週末或指定休市日直接略過，不寫入任何圖表
+    if now_tw.weekday() >= 5 or iso_date in NON_TRADING_DATES:
+        print(f"{iso_date} 為台股休市日（非交易日），略過更新與統計。")
+        return
+
+    industry_map = refresh_industry_map()
 
     # 1. 上市＋上櫃注意股彙總
     attn_items = fetch_twse_attention(ymd) + fetch_tpex_attention(roc_ymd)
@@ -240,8 +283,9 @@ def main():
         data["dailyAttention"] = daily
 
     # 2. 上市＋上櫃處置股與官方產業別歸類
+    # [修正] 只有當「有注意股交易資料 (total_attn > 0)」時，才視為有效交易日並寫入圖 3、圖 4
     punish_items = fetch_punish_items(ymd, roc_ymd)
-    if punish_items:
+    if punish_items and total_attn > 0:
         week_label = get_week_label(now_tw)
         weekly = data.get("weeklyPunish", [])
         w_entry = next((w for w in weekly if w["week"] == week_label), None)
@@ -282,12 +326,12 @@ def main():
         data["sectorUp"] = sector_up
         data["sectorDown"] = sector_down
 
-    if total_attn > 0 or punish_items:
+    if total_attn > 0:
         data["updatedAt"] = iso_date
         save_json(DATA_FILE, data)
         print(f"已更新 {iso_date}：注意股 {total_attn} 檔、處置股 {len(punish_items)} 檔")
     else:
-        print(f"{iso_date} 無新增上市櫃注意/處置資料（非交易日或尚未公告）。")
+        print(f"{iso_date} 無新增注意股資料（非交易日或尚未公告），略過更新圖 3/4。")
 
 
 if __name__ == "__main__":
