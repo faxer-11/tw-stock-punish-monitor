@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台股處置股 × 注意股「打破常態」雙層監控儀表板</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen">
+  <div class="max-w-7xl mx-auto px-4 py-8 space-y-8">
+    <header class="text-center space-y-1">
+      <h1 class="text-2xl sm:text-3xl font-bold text-slate-900">
+        台股處置股 × 注意股「打破常態」雙層監控儀表板 v1.3.1
+      </h1>
+      <p id="updated-badge" class="text-sm text-slate-500">資料載入中...</p>
+    </header>
+
+    <!-- ① 每週上市櫃新增處置股 -->
+    <section class="bg-white rounded-xl p-5 shadow-sm border border-slate-200">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-base sm:text-lg font-bold text-slate-800">
+          ① 每週上市櫃新增處置股（確認指標｜剔除興櫃）
+        </h2>
+        <span class="text-xs px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-medium">
+          藍線：常態線 (6檔/週)｜紅線：警戒線 (10檔/週)
+        </span>
+      </div>
+      <div class="h-72">
+        <canvas id="weeklyChart"></canvas>
+      </div>
+    </section>
+
+    <!-- ② 每日上市櫃注意股總家數 -->
+    <section class="bg-white rounded-xl p-5 shadow-sm border border-slate-200">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 id="daily-title" class="text-base sm:text-lg font-bold text-slate-800">
+          ② 每日上市櫃注意股總家數（領先指標）
+        </h2>
+        <span class="text-xs px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-medium">
+          藍折線：5日移動平均｜紅虛線：過熱警戒線 (45檔/日)
+        </span>
+      </div>
+      <div class="h-80">
+        <canvas id="dailyChart"></canvas>
+      </div>
+    </section>
+
+    <!-- ③ 連漲族群熱力圖 -->
+    <section class="bg-white rounded-xl p-5 shadow-sm border border-slate-200 overflow-x-auto">
+      <h2 class="text-base sm:text-lg font-bold text-slate-800 mb-3">
+        ③ 連續上漲進處置族群 — 每日新增檔數分佈
+      </h2>
+      <div id="heatmap-up"></div>
+    </section>
+
+    <!-- ④ 連跌族群熱力圖 -->
+    <section class="bg-white rounded-xl p-5 shadow-sm border border-slate-200 overflow-x-auto">
+      <h2 class="text-base sm:text-lg font-bold text-slate-800 mb-3">
+        ④ 連續下跌進處置族群 — 每日新增檔數分佈
+      </h2>
+      <div id="heatmap-down"></div>
+    </section>
+  </div>
+
+  <script>
+    function renderHeatmap(containerId, dates, rows, colorType) {
+      const totals = dates.map((_, idx) => rows.reduce((s, r) => s + r.counts[idx], 0));
+      const grandTotal = totals.reduce((a, b) => a + b, 0);
+
+      const cellStyle = (val) => {
+        if (!val) return "bg-white text-transparent";
+        if (colorType === "up") {
+          return val >= 2
+            ? "bg-rose-400 text-white font-bold"
+            : "bg-rose-100 text-rose-900 font-semibold";
+        }
+        return val >= 2
+          ? "bg-emerald-500 text-white font-bold"
+          : "bg-emerald-100 text-emerald-900 font-semibold";
+      };
+
+      let html = `<table class="w-full text-xs border-collapse min-w-[780px]">
+        <thead>
+          <tr class="bg-slate-50 text-slate-600">
+            <th class="border border-slate-200 px-2 py-1.5 text-left whitespace-nowrap">族群</th>
+            ${dates.map((d) => `<th class="border border-slate-200 px-1 py-1.5 font-medium">${d}</th>`).join("")}
+            <th class="border border-slate-200 px-2 py-1.5 font-bold bg-slate-100">累計</th>
+          </tr>
+        </thead>
+        <tbody>`;
+
+      for (const r of rows) {
+        html += `<tr>
+          <td class="border border-slate-200 px-2 py-1.5 font-medium whitespace-nowrap text-slate-800">${r.name} (${r.total})</td>
+          ${r.counts.map((c) => `<td class="border border-slate-200 px-1 py-1.5 text-center ${cellStyle(c)}">${c || 0}</td>`).join("")}
+          <td class="border border-slate-200 px-2 py-1.5 text-center font-bold bg-slate-50">${r.total}</td>
+        </tr>`;
+      }
+
+      html += `<tr class="font-bold bg-slate-50">
+        <td class="border border-slate-200 px-2 py-1.5">每日合計</td>
+        ${totals.map((t) => `<td class="border border-slate-200 px-1 py-1.5 text-center">${t}</td>`).join("")}
+        <td class="border border-slate-200 px-2 py-1.5 text-center bg-slate-900 text-white">${grandTotal}</td>
+      </tr></tbody></table>`;
+
+      document.getElementById(containerId).innerHTML = html;
+    }
+
+    async function init() {
+      const res = await fetch("./data.json?t=" + Date.now());
+      const data = await res.json();
+
+      document.getElementById("updated-badge").textContent =
+        `最新資料日期：${data.updatedAt}｜透過 GitHub Actions 自動更新`;
+
+      const latest = data.dailyAttention[data.dailyAttention.length - 1];
+      document.getElementById("daily-title").textContent =
+        `② 每日上市櫃注意股總家數（最新 ${latest.date}：共 ${latest.total} 檔，偏漲 ${latest.up} / 偏跌 ${latest.down} / 其他 ${latest.other}）`;
+
+      // ① 每週處置股圖
+      const wLabels = data.weeklyPunish.map((x) => x.week);
+      new Chart(document.getElementById("weeklyChart"), {
+        data: {
+          labels: wLabels,
+          datasets: [
+            { type: "bar", label: "連漲進處置", data: data.weeklyPunish.map((x) => x.up), backgroundColor: "#e11d48", stack: "s1" },
+            { type: "bar", label: "連跌進處置", data: data.weeklyPunish.map((x) => x.down), backgroundColor: "#10b981", stack: "s1" },
+            { type: "bar", label: "當沖/估值/TDR", data: data.weeklyPunish.map((x) => x.other), backgroundColor: "#94a3b8", stack: "s1" },
+            { type: "line", label: "常態線 (6檔/週)", data: wLabels.map(() => 6), borderColor: "#2563eb", borderDash: [6, 4], pointRadius: 0, fill: false },
+            { type: "line", label: "警戒線 (10檔/週)", data: wLabels.map(() => 10), borderColor: "#dc2626", borderDash: [4, 4], pointRadius: 0, fill: false }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { stacked: true }, y: { stacked: true, suggestedMax: 18 } }
+        }
+      });
+
+      // ② 每日注意股圖
+      const dLabels = data.dailyAttention.map((x) => x.date);
+      new Chart(document.getElementById("dailyChart"), {
+        data: {
+          labels: dLabels,
+          datasets: [
+            { type: "bar", label: "偏漲注意", data: data.dailyAttention.map((x) => x.up), backgroundColor: "#f87171", stack: "d1" },
+            { type: "bar", label: "偏跌注意", data: data.dailyAttention.map((x) => x.down), backgroundColor: "#10b981", stack: "d1" },
+            { type: "bar", label: "當沖/週轉/估值/TDR", data: data.dailyAttention.map((x) => x.other), backgroundColor: "#cbd5e1", stack: "d1" },
+            { type: "line", label: "5日移動平均", data: data.dailyAttention.map((x) => x.ma5), borderColor: "#2563eb", backgroundColor: "#2563eb", tension: 0.25, borderWidth: 2 },
+            { type: "line", label: "過熱警戒線 (45檔/日)", data: dLabels.map(() => 45), borderColor: "#b91c1c", borderDash: [5, 5], pointRadius: 0, fill: false }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { stacked: true }, y: { stacked: true, suggestedMax: 65 } }
+        }
+      });
+
+      // ③ & ④ 族群熱力圖
+      renderHeatmap("heatmap-up", data.heatmapDates, data.sectorUp, "up");
+      renderHeatmap("heatmap-down", data.heatmapDates, data.sectorDown, "down");
+    }
+
+    init();
+  </script>
+</body>
+</html>
