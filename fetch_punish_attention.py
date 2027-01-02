@@ -205,6 +205,7 @@ def rebuild(data, attention, disposals, mapping, cutoff):
     new_days = sorted({d for d, _ in attention if d >= cutoff})
     for d in new_days:
         v = [x for (day, _), x in attention.items() if day == d]
+                print("[OTHER]", d, sorted(c for (day, c), x in attention.items() if day == d and x == "other"))
         daily[d] = {"date": mmdd(d), "up": v.count("up"), "down": v.count("down"),
                     "other": v.count("other"), "total": len(v)}
     data["dailyAttention"] = [daily[d] for d in sorted(daily)]
@@ -280,6 +281,10 @@ def main():
         for x in after[key]:
             if old.get(x[id_key]) != x:
                 print(f"[DIFF] {key} {old.get(x[id_key])} -> {x}")
+                    for k in ("sectorUp", "sectorDown"):
+        a = {g["name"]: g["counts"] for g in before[k]}
+        b = {g["name"]: g["counts"] for g in after[k]}
+        print("[熱力圖]", k, {n: (a.get(n), b.get(n)) for n in a.keys() | b.keys() if a.get(n) != b.get(n)})
     if dry_run:
         print("dry-run：未寫入任何檔案")
         return
