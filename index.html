@@ -64,19 +64,9 @@
   </div>
 
   <script>
-    const NON_TRADING_MMDD = new Set(["12/25"]);
-
     function renderHeatmap(containerId, dates = [], rows = [], colorType = "up") {
-      const keepIndices = dates
-        .map((d, idx) => (!NON_TRADING_MMDD.has(d) ? idx : -1))
-        .filter((idx) => idx !== -1);
-      const filteredDates = keepIndices.map((idx) => dates[idx]);
-
-      const normalizedRows = (rows || []).map((r) => {
-        const counts = keepIndices.map((idx) => Number(r.counts?.[idx] ?? 0));
-        const total = counts.reduce((a, b) => a + b, 0);
-        return { ...r, counts, total };
-      });
+      const filteredDates = dates;
+      const normalizedRows = rows || [];
 
       const totals = filteredDates.map((_, idx) =>
         normalizedRows.reduce((s, r) => s + r.counts[idx], 0)
@@ -122,8 +112,32 @@
       document.getElementById(containerId).innerHTML = html;
     }
 
+    // 堆疊長條上方的合計數字＋12/18 新制分界線
+    const decorate = (totals, dividerBefore) => ({
+      id: "decorate",
+      afterDatasetsDraw(chart) {
+        const { ctx, chartArea, scales: { x, y } } = chart;
+        ctx.save();
+        ctx.textAlign = "center";
+        ctx.font = "bold 11px sans-serif";
+        ctx.fillStyle = "#0f172a";
+        totals.forEach((t, i) => ctx.fillText(t, x.getPixelForValue(i), y.getPixelForValue(t) - 5));
+        const i = dividerBefore;
+        if (i > 0) {
+          const px = (x.getPixelForValue(i - 1) + x.getPixelForValue(i)) / 2;
+          ctx.strokeStyle = ctx.fillStyle = "#6d28d9";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath(); ctx.moveTo(px, chartArea.top); ctx.lineTo(px, chartArea.bottom); ctx.stroke();
+          ctx.textAlign = "left";
+          ctx.fillText("12/18 新制 ▶", px + 6, chartArea.top + 12);
+        }
+        ctx.restore();
+      }
+    });
+
     async function init() {
-      const res = await fetch("./data.json?t=" + Date.now());
+      const res = await fetch("./data.json?t=" + Date.now(), { cache: "no-store" });
       const data = await res.json();
 
       document.getElementById("updated-badge").textContent =
@@ -134,16 +148,19 @@
         `② 每日上市櫃注意股總家數（最新 ${latest.date}：共 ${latest.total} 檔，偏漲 ${latest.up} / 偏跌 ${latest.down} / 其他 ${latest.other}）`;
 
       // ① 每週處置股圖
+      const wTotals = data.weeklyPunish.map((x) => x.total);
+      const wDivider = data.weeklyPunish.findIndex((x) => x.week.startsWith("12/21"));
       const wLabels = data.weeklyPunish.map((x) => x.week);
       new Chart(document.getElementById("weeklyChart"), {
+        plugins: [decorate(wTotals, wDivider)],
         data: {
           labels: wLabels,
           datasets: [
             { type: "bar", label: "連漲進處置", data: data.weeklyPunish.map((x) => x.up), backgroundColor: "#e11d48", stack: "s1" },
             { type: "bar", label: "連跌進處置", data: data.weeklyPunish.map((x) => x.down), backgroundColor: "#10b981", stack: "s1" },
             { type: "bar", label: "當沖/估值/TDR", data: data.weeklyPunish.map((x) => x.other), backgroundColor: "#94a3b8", stack: "s1" },
-            { type: "line", label: "常態線 (6檔/週)", data: wLabels.map(() => 6), borderColor: "#2563eb", borderDash: [6, 4], pointRadius: 0, fill: false },
-            { type: "line", label: "警戒線 (10檔/週)", data: wLabels.map(() => 10), borderColor: "#dc2626", borderDash: [4, 4], pointRadius: 0, fill: false }
+            { type: "line", label: "常態線 (6檔/週)", stack: "ref6", data: wLabels.map(() => 6), borderColor: "#2563eb", borderDash: [6, 4], pointRadius: 0, fill: false },
+            { type: "line", label: "警戒線 (10檔/週)", stack: "ref10", data: wLabels.map(() => 10), borderColor: "#dc2626", borderDash: [4, 4], pointRadius: 0, fill: false }
           ]
         },
         options: {
@@ -156,14 +173,15 @@
       // ② 每日注意股圖
       const dLabels = data.dailyAttention.map((x) => x.date);
       new Chart(document.getElementById("dailyChart"), {
+        plugins: [decorate(data.dailyAttention.map((x) => x.total), dLabels.indexOf("12/18"))],
         data: {
           labels: dLabels,
           datasets: [
             { type: "bar", label: "偏漲注意", data: data.dailyAttention.map((x) => x.up), backgroundColor: "#f87171", stack: "d1" },
             { type: "bar", label: "偏跌注意", data: data.dailyAttention.map((x) => x.down), backgroundColor: "#10b981", stack: "d1" },
             { type: "bar", label: "當沖/週轉/估值/TDR", data: data.dailyAttention.map((x) => x.other), backgroundColor: "#cbd5e1", stack: "d1" },
-            { type: "line", label: "5日移動平均", data: data.dailyAttention.map((x) => x.ma5), borderColor: "#2563eb", backgroundColor: "#2563eb", tension: 0.25, borderWidth: 2 },
-            { type: "line", label: "過熱警戒線 (45檔/日)", data: dLabels.map(() => 45), borderColor: "#b91c1c", borderDash: [5, 5], pointRadius: 0, fill: false }
+            { type: "line", label: "5日移動平均", stack: "ma5", data: data.dailyAttention.map((x) => x.ma5), borderColor: "#2563eb", backgroundColor: "#2563eb", tension: 0.25, borderWidth: 2 },
+            { type: "line", label: "過熱警戒線 (45檔/日)", stack: "ref45", data: dLabels.map(() => 45), borderColor: "#b91c1c", borderDash: [5, 5], pointRadius: 0, fill: false }
           ]
         },
         options: {
