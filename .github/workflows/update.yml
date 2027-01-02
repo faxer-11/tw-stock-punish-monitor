@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "0 11 * * 1-5"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只比對、不寫入"
+        type: boolean
+        default: false
+      rebuild_from:
+        description: "從哪個星期一起重算 (YYYY-MM-DD，留空用預設)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -21,7 +30,9 @@ jobs:
           python-version: "3.11"
 
       - name: Fetch latest data
-        run: python fetch_punish_attention.py
+        env:
+          REBUILD_FROM: ${{ inputs.rebuild_from }}
+        run: python fetch_punish_attention.py ${{ inputs.dry_run && '--dry-run' || '' }}
 
       - name: Commit & push updated files
         run: |
